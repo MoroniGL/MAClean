@@ -1,0 +1,123 @@
+#!/bin/zsh
+# MAClean — libera espaço no Mac em 4 rodadas, você escolhe item por item.
+# Licença MIT.
+
+emulate -R zsh
+setopt NULL_GLOB EXTENDED_GLOB
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+VERSAO="0.1.0"
+RAIZ="${${0:A}:h:h}"
+LIB="$RAIZ/lib"
+[[ -d $LIB ]] || LIB="${MACLEAN_LIB:-$HOME/.local/share/maclean/lib}"
+
+# Opções globais (podem vir em qualquer posição)
+typeset -a args
+for a in "$@"; do
+  case $a in
+    --simular|-n) SIMULAR=1 ;;
+    --sim|-y)     SIM_TUDO=1 ;;
+    *)            args+=("$a") ;;
+  esac
+done
+set -- "${args[@]}"
+
+source "$LIB/util.zsh"
+source "$LIB/rodadas.zsh"
+source "$LIB/extras.zsh"
+
+typeset -A NOME_RODADA=(
+  1 "🧹 Rodada 1 — Lixo seguro (caches, simuladores, instaladores)"
+  2 "🐳 Rodada 2 — Docker"
+  3 "💻 Rodada 3 — Projetos de código (node_modules e worktrees)"
+  4 "📦 Rodada 4 — Apps grandes e dados pesados"
+)
+
+cabecalho() {
+  print -r -- "${B}MAClean${N} ${D}$VERSAO${N}"
+  local l=$(livre_kb)
+  print -r -- "Espaço livre agora: ${B}$(humano $l)${N}"
+  (( l < 10 * 1048576 )) && print -r -- "${R}Pouco espaço — abaixo de 10 GB o Mac fica lento.${N}"
+  (( SIMULAR )) && print -r -- "${Y}Modo simulação: nada será apagado.${N}"
+  return 0
+}
+
+cmd_analisar() {
+  cabecalho
+  local r total=0
+  for r in 1 2 3 4; do
+    titulo "${NOME_RODADA[$r]}"
+    rodada${r}_coletar
+    if (( $#I_DESC )); then mostrar_itens; total=$(( total + $(total_itens) ))
+    else ok "Nada aqui."; fi
+  done
+  print
+  print -r -- "${B}Dá pra liberar até $(humano $total).${N} Rode ${B}maclean${N} pra escolher o que limpar."
+}
+
+cmd_faxina() {
+  local -a rodadas=(1 2 3 4)
+  [[ -n $1 ]] && rodadas=(${(s:,:)1})
+  cabecalho
+  local antes=$(livre_kb) r
+  for r in $rodadas; do
+    [[ -n ${NOME_RODADA[$r]} ]] || { aviso "rodada $r não existe"; continue; }
+    titulo "${NOME_RODADA[$r]}"
+    rodada${r}_coletar
+    escolher_e_executar
+  done
+  (( SIMULAR )) && return 0
+  sleep 3   # o APFS leva uns segundos pra devolver o espaço
+  local depois=$(livre_kb) ganho
+  ganho=$(( depois - antes ))
+  print
+  print -r -- "${G}${B}Liberado: $(humano $(( ganho > 0 ? ganho : 0 )))${N} — espaço livre agora: ${B}$(humano $depois)${N}"
+  print -r -- "${D}O macOS pode levar alguns minutos pra mostrar todo o espaço.${N}"
+  print -r -- "O que foi pra Lixeira só libera espaço quando você esvaziar: ${B}maclean esvaziar-lixeira${N}"
+  print -r -- "Dicas de iCloud: ${B}maclean icloud${N}"
+  log "faxina: livre $antes → $depois KB"
+}
+
+cmd_ajuda() {
+  cat <<EOF
+${B}MAClean${N} — libera espaço no Mac, você escolhe o que sai
+
+${B}Uso:${N}
+  maclean                         faxina guiada: 4 rodadas, você escolhe item por item
+  maclean analisar                só mostra o que dá pra liberar (não apaga nada)
+  maclean rodada 1,3              roda só as rodadas escolhidas
+  maclean reinstalar [pasta]      reinstala node_modules apagados (npm/pnpm/yarn/bun)
+  maclean icloud                  o que dá pra mandar pro iCloud
+  maclean icloud mover <pasta>    move uma pasta pro iCloud Drive
+  maclean esvaziar-lixeira        esvazia a Lixeira (pede confirmação)
+
+${B}Opções:${N}
+  --simular, -n    mostra o que faria, sem apagar nada
+  --sim, -y        escolhe "todos" sem perguntar (cuidado)
+
+${B}Rodadas:${N}
+  1  Lixo seguro: caches do Chrome, npm, npx, pnpm, Yarn, Gradle, pip, Homebrew,
+     Xcode DerivedData, simuladores iOS, instaladores esquecidos em Downloads
+  2  Docker: limpar imagens sem uso ou desinstalar por completo
+  3  Projetos: apagar node_modules (volta com 'maclean reinstalar') e
+     remover worktrees git sem alterações e já enviados
+  4  Apps acima de 500 MB (com data do último uso) e dados pesados
+
+Projetos são procurados em ~/CC, ~/Projects, ~/Developer, ~/code, ~/dev, ~/src
+e ~/Documents/GitHub. Pra outras pastas: MACLEAN_PROJETOS="~/a:~/b" maclean
+
+Tudo que é apagado fica registrado em $(curto "$LOG")
+EOF
+}
+
+case ${1:-faxina} in
+  faxina)            cmd_faxina ;;
+  analisar|a)        cmd_analisar ;;
+  rodada|rodadas)    cmd_faxina "$2" ;;
+  reinstalar)        cmd_reinstalar "$2" ;;
+  icloud)            [[ $2 == mover ]] && cmd_icloud_mover "$3" || cmd_icloud ;;
+  esvaziar-lixeira)  cmd_esvaziar_lixeira ;;
+  versao|-v|--version) print -r -- "maclean $VERSAO" ;;
+  ajuda|-h|--help)   cmd_ajuda ;;
+  *) print -r -- "Comando desconhecido: $1"; cmd_ajuda; exit 1 ;;
+esac
